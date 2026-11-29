@@ -433,6 +433,92 @@ TEST(pol_chain_first_deny_stops_first_ask_wins) {
     CHECK_EQ(after_ptr->calls, 0);     // never evaluated: the chain stopped at the Deny
 }
 
+TEST(pol_allowlist_patterns_confirm) {
+    CommandRequest req;
+    req.program = "git";
+    req.args = {"status"};
+
+    AllowlistPolicy allowlist({"git", "ls"});
+
+    CHECK(allowlist.evaluate(req).kind == Decision::Kind::Allow);
+
+    req.program = "rm";
+    req.args = {"file.txt"};
+
+    CHECK(allowlist.evaluate(req).kind == Decision::Kind::Deny);
+
+    ArgumentPatternPolicy patterns({";", "rm -rf", ""});
+
+    req.program = "ls";
+    req.args = {"-l"};
+
+    CHECK(patterns.evaluate(req).kind == Decision::Kind::Allow);
+
+    req.program = "echo";
+    req.args = {"hello;world"};
+
+    CHECK(patterns.evaluate(req).kind == Decision::Kind::Deny);
+
+    req.program = "rm";
+    req.args = {"-rf", "/"};
+
+    CHECK(patterns.evaluate(req).kind == Decision::Kind::Deny);
+
+    ConfirmPolicy confirm({"git", "make"});
+
+    req.program = "git";
+    req.args = {"status"};
+
+    CHECK(confirm.evaluate(req).kind == Decision::Kind::Ask);
+
+    req.program = "ls";
+    req.args = {};
+
+    CHECK(confirm.evaluate(req).kind == Decision::Kind::Allow);
+}
+
+TEST(pol_nested_chain_and_empty) {
+    CommandRequest req;
+    req.program = "git";
+    req.args = {"status"};
+
+    // An empty chain should deny
+    PolicyChain empty;
+
+    Decision d = empty.evaluate(req);
+
+    CHECK(d.kind == Decision::Kind::Deny);
+    CHECK_EQ(empty.size(), std::size_t{0});
+    CHECK(!empty.add(nullptr));
+
+    // Create an inner chain
+    auto inner = std::make_unique<PolicyChain>();
+
+    REQUIRE(inner->add(std::make_unique<FixedPolicy>(Decision::Kind::Ask, "inner-ask")));
+
+    REQUIRE(inner->add(std::make_unique<FixedPolicy>(Decision::Kind::Deny, "inner-deny")));
+
+    // Add the inner chain to an outer chain
+    PolicyChain outer;
+
+    REQUIRE(outer.add(std::make_unique<FixedPolicy>(Decision::Kind::Ask, "outer-ask")));
+
+    REQUIRE(outer.add(std::move(inner)));
+
+    auto after = std::make_unique<FixedPolicy>(Decision::Kind::Allow, "after");
+
+    FixedPolicy* after_ptr = after.get();
+    REQUIRE(outer.add(std::move(after)));
+
+    d = outer.evaluate(req);
+
+    CHECK(d.kind == Decision::Kind::Deny);
+    CHECK_EQ(d.policy, std::string("inner-deny"));
+
+    // The last policy should never be called
+    CHECK_EQ(after_ptr->calls, 0);
+}
+
 // =========================================================================
 // Skills — 2 examples
 // =========================================================================
