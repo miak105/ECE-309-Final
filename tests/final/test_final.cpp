@@ -542,6 +542,76 @@ TEST(graph_order_and_cycle_message) {
     CHECK_EQ(error, std::string("cycle: a -> c -> a"));
 }
 
+TEST(graph_missing_requirement_and_chain) {
+    DepGraph g;
+
+    CHECK(g.add_node("report"));
+    CHECK(g.add_node("format"));
+    CHECK(!g.add_node("report"));
+
+    CHECK(g.add_edge("report", "format"));
+    CHECK(g.add_edge("format", "parser"));
+
+    std::vector<std::string> order;
+    std::string error;
+
+    // Parser has not been added yet
+    CHECK(!g.order_from("report", &order, &error));
+    CHECK_EQ(error, std::string("missing: parser (required by format)"));
+
+    CHECK(g.add_node("parser"));
+
+    REQUIRE(g.order_from("report", &order, &error));
+
+    CHECK_EQ(order, (std::vector<std::string>{"parser", "format", "report"}));
+
+    CHECK(!g.order_from("unknown", &order, &error));
+    CHECK_EQ(error, std::string("unknown: unknown"));
+}
+
+TEST(graph_cycles_and_dependents_bfs) {
+    DepGraph cycle;
+
+    for (const char* name : {"a", "b", "c"}) {
+        CHECK(cycle.add_node(name));
+    }
+
+    CHECK(cycle.add_edge("a", "b"));
+    CHECK(cycle.add_edge("b", "c"));
+    CHECK(cycle.add_edge("c", "a"));
+
+    std::vector<std::string> order;
+    std::string error;
+
+    CHECK(!cycle.order_from("a", &order, &error));
+    CHECK_EQ(error, std::string("cycle: a -> b -> c -> a"));
+
+    DepGraph self;
+    CHECK(self.add_node("solo"));
+    CHECK(self.add_edge("solo", "solo"));
+
+    CHECK(!self.order_from("solo", &order, &error));
+    CHECK_EQ(error, std::string("cycle: solo -> solo"));
+
+    // Create a graph for testing dependents
+    DepGraph g;
+
+    for (const char* name : {"root", "alpha", "beta", "gamma", "delta", "omega"}) {
+        CHECK(g.add_node(name));
+    }
+
+    CHECK(g.add_edge("alpha", "root"));
+    CHECK(g.add_edge("beta", "root"));
+    CHECK(g.add_edge("gamma", "alpha"));
+    CHECK(g.add_edge("gamma", "beta"));
+    CHECK(g.add_edge("delta", "beta"));
+    CHECK(g.add_edge("omega", "gamma"));
+
+    CHECK_EQ(g.dependents("root"), (std::vector<std::string>{"alpha", "beta", "delta", "gamma", "omega"}));
+
+    CHECK(g.dependents("unknown").empty());
+}
+
 // Example 8 (index): rank by number of distinct query words; ties go to the
 // smaller doc id.
 TEST(index_ranking_and_ties) {
