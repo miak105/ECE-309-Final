@@ -45,6 +45,8 @@
 #include <vector>
 #include <algorithm>
 #include <cstdint>
+#include <chrono>
+#include <functional>
 #include <iostream>
 #include <random>
 
@@ -96,6 +98,40 @@ TEST(heap_empty_exceptions) {
     CHECK(top_error);
     CHECK(pop_error);
     CHECK(heap.empty());
+}
+
+TEST(heap_top_k_vs_sort_random) {
+    std::mt19937 rng(309);
+    std::uniform_int_distribution<int> dist(-1000000, 1000000);
+
+    std::vector<int> numbers;
+
+    for (int i = 0; i < 100000; ++i) {
+        numbers.push_back(dist(rng));
+    }
+
+    std::vector<int> sorted = numbers;
+
+    // Time top_k with k = 10
+    auto start1 = std::chrono::steady_clock::now();
+    auto result = top_k(numbers, 10);
+    auto end1 = std::chrono::steady_clock::now();
+
+    // Time a full sort
+    auto start2 = std::chrono::steady_clock::now();
+    std::sort(sorted.begin(), sorted.end(), std::greater<int>{});
+    auto end2 = std::chrono::steady_clock::now();
+
+    std::vector<int> expected(sorted.begin(), sorted.begin() + 10);
+    CHECK_EQ(result, expected);
+
+    auto top_time = std::chrono::duration_cast<std::chrono::microseconds>(end1 - start1).count();
+
+    auto sort_time = std::chrono::duration_cast<std::chrono::microseconds>(end2 - start2).count();
+
+    std::cout << "top_k (100000 items, k=10): " << top_time << " us\n";
+
+    std::cout << "std::sort (100000 items): " << sort_time << " us\n";
 }
 
 // Example 2 (lru): the least recently USED entry is evicted, and get()
@@ -624,6 +660,91 @@ TEST(index_ranking_and_ties) {
     CHECK_EQ(ix.search("format table", 1), (std::vector<std::size_t>{2}));
     REQUIRE(ix.postings("numbers") != nullptr);
     CHECK_EQ(*ix.postings("numbers"), (std::vector<std::size_t>{0, 1}));
+}
+
+TEST(index_duplicates_and_empty_queries) {
+    SkillIndex index;
+
+    index.add(2, "APPLE apple Banana banana");
+    index.add(4, "apple cherry");
+    index.add(7, "banana cherry cherry");
+
+    CHECK_EQ(index.word_count(), std::size_t{3});
+
+    // Repeated words should only appear once per document
+    REQUIRE(index.postings("apple") != nullptr);
+    CHECK_EQ(*index.postings("apple"), (std::vector<std::size_t>{2, 4}));
+
+    REQUIRE(index.postings("banana") != nullptr);
+    CHECK_EQ(*index.postings("banana"), (std::vector<std::size_t>{2, 7}));
+
+    CHECK(index.postings("missing") == nullptr);
+
+    // Check ranking and duplicate query words
+    CHECK_EQ(index.search("apple apple banana", 10), (std::vector<std::size_t>{2, 4, 7}));
+
+    CHECK_EQ(index.search("banana cherry", 3), (std::vector<std::size_t>{7, 2, 4}));
+
+    // Empty and invalid searches
+    CHECK(index.search("", 5).empty());
+    CHECK(index.search("unknown", 5).empty());
+    CHECK(index.search("apple", 0).empty());
+}
+
+TEST(index_vs_linear_performance) {
+    std::vector<std::size_t> sizes{100, 1000, 5000};
+    std::string query = "csv table numbers";
+    const int repetitions = 25;
+
+    for (std::size_t n : sizes) {
+        SkillIndex index;
+        std::vector<std::string> docs;
+
+        // Generate documents
+        for (std::size_t i = 0; i < n; ++i) {
+            std::string text = "programming data structures";
+
+            if (i % 13 == 0) text += " csv";
+            if (i % 17 == 0) text += " table";
+            if (i % 19 == 0) text += " numbers";
+
+            docs.push_back(text);
+            index.add(i, text);
+        }
+
+        // Both searches should return the same results
+        CHECK_EQ(index.search(query, 10), linear_search(docs, query, 10));
+
+        std::size_t index_sum = 0;
+
+        auto start1 = std::chrono::steady_clock::now();
+
+        for (int i = 0; i < repetitions; ++i) {
+            index_sum += index.search(query, 10).size();
+        }
+
+        auto end1 = std::chrono::steady_clock::now();
+
+        std::size_t linear_sum = 0;
+
+        auto start2 = std::chrono::steady_clock::now();
+
+        for (int i = 0; i < repetitions; ++i) {
+            linear_sum += linear_search(docs, query, 10).size();
+        }
+
+        auto end2 = std::chrono::steady_clock::now();
+
+        CHECK_EQ(index_sum, linear_sum);
+
+        double index_ms = std::chrono::duration<double, std::milli>(end1 - start1).count() / repetitions;
+
+        double linear_ms = std::chrono::duration<double, std::milli>(end2 - start2).count() / repetitions;
+
+        std::cout << n << " documents:\n";
+        std::cout << "  Index: " << index_ms << " ms/query\n";
+        std::cout << "  Linear: " << linear_ms << " ms/query\n";
+    }
 }
 
 // =========================================================================
